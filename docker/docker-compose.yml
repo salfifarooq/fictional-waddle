@@ -1,0 +1,107 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  db:
+    image: postgres:16-alpine
+    container_name: annual_reports_db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Database password required}
+      POSTGRES_DB: ${POSTGRES_DB:-annual_reports}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "55432:5432"  # External port 55432
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-annual_reports}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - annual_reports_network
+
+  # FastAPI Application
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: annual_reports_api
+    environment:
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY:?Gemini API key required}
+      - GEMINI_MODEL_ID=${GEMINI_MODEL_ID:-gemini-2.5-pro}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}
+      - OPENAI_EMBEDDING_MODEL=${OPENAI_EMBEDDING_MODEL:-text-embedding-3-small}
+      - POSTGRES_HOST=db
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=${POSTGRES_DB:-annual_reports}
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Database password required}
+      - REPORT_STORAGE_DIR=/app/reports
+      - MAX_FILE_SIZE_MB=${MAX_FILE_SIZE_MB:-100}
+      - DEBUG=${DEBUG:-false}
+    volumes:
+      - reports_storage:/app/reports
+    ports:
+      - "8001:8000"  # External port 8001 to avoid conflict
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - annual_reports_network
+
+  # React Frontend
+  frontend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend
+    container_name: annual_reports_frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - api
+    restart: unless-stopped
+    networks:
+      - annual_reports_network
+    environment:
+      - VITE_API_URL=http://localhost:8001
+
+  # Database migrations (run once on startup)
+  migrations:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: annual_reports_migrations
+    environment:
+      - POSTGRES_HOST=db
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=${POSTGRES_DB:-annual_reports}
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY:-dummy}  # Required for settings but not used
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - annual_reports_network
+
+volumes:
+  postgres_data:
+    driver: local
+  reports_storage:
+    driver: local
+
+networks:
+  annual_reports_network:
+    driver: bridge
